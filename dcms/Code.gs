@@ -16,9 +16,14 @@ function doGet(e) {
     .setFaviconUrl('https://ssl.gstatic.com/docs/script/images/favicon.ico');
 }
 
-/** Includes another HTML file's content (for CSS/JS/partials). */
+/**
+ * Includes another HTML file's content (for CSS/JS/partials).
+ * Uses template evaluation so nested includes (e.g. JavaScript -> Pages) are
+ * processed too; otherwise the literal "<?!= include(...) ?>" would leak into
+ * the page and break the inline script.
+ */
 function include(filename) {
-  return HtmlService.createHtmlOutputFromFile(filename).getContent();
+  return HtmlService.createTemplateFromFile(filename).evaluate().getContent();
 }
 
 /** Convenience for the client to discover roles/enums in one round-trip. */
