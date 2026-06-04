@@ -158,7 +158,7 @@ function startApp(){
   });
 }
 
-if(App.token){ startApp(); }
-
-<?!= include('Pages'); ?>
+// Auto-start once the whole page (incl. the Pages partial) has parsed, so the
+// PAGES object defined in Pages.html is guaranteed to exist.
+document.addEventListener('DOMContentLoaded', function(){ if(App.token){ startApp(); } });
 </script>
