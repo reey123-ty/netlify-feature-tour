@@ -1,0 +1,164 @@
+<script>
+//==================================================================
+// DCMS client - single page app over google.script.run
+//==================================================================
+var App = {
+  token: localStorage.getItem('dcms_token') || null,
+  user: null,
+  boot: null,
+  page: 'dashboard'
+};
+
+//------------------------------------------------------------------
+// google.script.run -> Promise wrapper with auto spinner
+//------------------------------------------------------------------
+function call(fn, args){
+  spinner(true);
+  return new Promise(function(resolve, reject){
+    google.script.run
+      .withSuccessHandler(function(res){ spinner(false); resolve(res); })
+      .withFailureHandler(function(err){ spinner(false); reject(err); })
+      [fn].apply(google.script.run, args || []);
+  });
+}
+// Unwrap the {ok,data,error} envelope, toasting errors.
+function api(fn){
+  var args = Array.prototype.slice.call(arguments,1);
+  return call(fn,args).then(function(res){
+    if(res && res.ok===false){ throw new Error(res.error||'Error'); }
+    return res && res.hasOwnProperty('data') ? res.data : res;
+  }).catch(function(e){ toast(e.message||String(e),true); throw e; });
+}
+
+//------------------------------------------------------------------
+// UI helpers
+//------------------------------------------------------------------
+function $(id){ return document.getElementById(id); }
+function el(html){ var d=document.createElement('div'); d.innerHTML=html.trim(); return d.firstChild; }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+function spinner(on){ $('spinner').classList.toggle('on',!!on); }
+var toastT;
+function toast(msg,isErr){
+  var t=$('toast'); t.textContent=msg; t.style.background=isErr?'#dc2626':'#0f172a';
+  t.classList.add('show'); clearTimeout(toastT); toastT=setTimeout(function(){t.classList.remove('show');},2800);
+}
+function badgeFor(status){
+  var s=String(status||'').toUpperCase();
+  if(['SELESAI','DISERAHTERIMAKAN','LULUS','DONE','CLOSED','AKTIF'].indexOf(s)>=0) return 'ok';
+  if(['PROSES','IN PROGRESS','PENDING','OPEN','REVISI'].indexOf(s)>=0) return 'warn';
+  if(['BELUM MULAI'].indexOf(s)>=0) return 'info';
+  return 'info';
+}
+function bar(pct){ return '<div class="bar"><span style="width:'+(pct||0)+'%"></span></div>'; }
+
+function modal(title, bodyHtml, onSubmit, submitLabel){
+  var m=el('<div class="modal"><div class="box"><h3>'+esc(title)+'</h3>'+
+    '<div class="mbody">'+bodyHtml+'</div>'+
+    '<div class="actions"><button class="btn ghost" data-x>Batal</button>'+
+    (onSubmit?'<button class="btn" data-ok>'+esc(submitLabel||'Simpan')+'</button>':'')+'</div></div></div>');
+  $('modalRoot').appendChild(m);
+  m.querySelector('[data-x]').onclick=function(){ m.remove(); };
+  m.addEventListener('click',function(e){ if(e.target===m) m.remove(); });
+  if(onSubmit) m.querySelector('[data-ok]').onclick=function(){ onSubmit(m); };
+  return m;
+}
+function val(m,name){ var e=m.querySelector('[name="'+name+'"]'); return e?e.value:''; }
+
+//------------------------------------------------------------------
+// Photo capture: file -> {dataUrl,lat,lng}
+//------------------------------------------------------------------
+function readPhotos(inputEl){
+  var files=Array.prototype.slice.call(inputEl.files||[]);
+  return getGeo().then(function(geo){
+    return Promise.all(files.map(function(f){
+      return new Promise(function(res){
+        var r=new FileReader();
+        r.onload=function(){ res({dataUrl:r.result, lat:geo.lat, lng:geo.lng}); };
+        r.readAsDataURL(f);
+      });
+    }));
+  });
+}
+function getGeo(){
+  return new Promise(function(res){
+    if(!navigator.geolocation) return res({lat:'',lng:''});
+    navigator.geolocation.getCurrentPosition(
+      function(p){ res({lat:p.coords.latitude,lng:p.coords.longitude}); },
+      function(){ res({lat:'',lng:''}); }, {timeout:5000});
+  });
+}
+
+//------------------------------------------------------------------
+// Auth
+//------------------------------------------------------------------
+$('loginBtn').onclick=function(){
+  var email=$('loginEmail').value, pass=$('loginPass').value;
+  if(!email||!pass) return toast('Isi email & password',true);
+  api('login',email,pass).then(function(data){
+    App.token=data.token; App.user=data.user;
+    localStorage.setItem('dcms_token',App.token);
+    startApp();
+  }).catch(function(){});
+};
+$('loginForm').addEventListener('keydown',function(e){ if(e.key==='Enter') $('loginBtn').click(); });
+$('logoutLink').onclick=function(e){
+  e.preventDefault();
+  call('logout',[App.token]).then(function(){});
+  localStorage.removeItem('dcms_token'); location.reload();
+};
+$('menuBtn').onclick=function(){ $('sidebar').classList.toggle('open'); };
+
+//------------------------------------------------------------------
+// Navigation (role based)
+//------------------------------------------------------------------
+var MENU=[
+  {id:'dashboard',label:'Dashboard',roles:['OWNER','MANAGER','PENGAWAS','CS','KONSUMEN']},
+  {id:'projects', label:'Data Proyek',roles:['OWNER','MANAGER']},
+  {id:'units',    label:'Data Unit',  roles:['OWNER','MANAGER','PENGAWAS','CS']},
+  {id:'progress', label:'Input Progress',roles:['OWNER','MANAGER','PENGAWAS']},
+  {id:'gallery',  label:'Galeri Progress',roles:['OWNER','MANAGER','PENGAWAS','CS','KONSUMEN']},
+  {id:'siteplan', label:'Site Plan',  roles:['OWNER','MANAGER','PENGAWAS','CS']},
+  {id:'qc',       label:'Quality Control',roles:['OWNER','MANAGER','PENGAWAS']},
+  {id:'complaint',label:'Komplain',   roles:['OWNER','MANAGER','CS','KONSUMEN']},
+  {id:'report',   label:'Laporan',    roles:['OWNER','MANAGER','PENGAWAS']},
+  {id:'setting',  label:'Setting',    roles:['OWNER']}
+];
+function buildNav(){
+  var nav=$('nav'); nav.innerHTML='';
+  MENU.filter(function(m){ return m.roles.indexOf(App.user.role)>=0; }).forEach(function(m){
+    var a=el('<a href="#" data-page="'+m.id+'">'+esc(m.label)+'</a>');
+    a.onclick=function(e){ e.preventDefault(); go(m.id); $('sidebar').classList.remove('open'); };
+    nav.appendChild(a);
+  });
+}
+function go(page){
+  App.page=page;
+  document.querySelectorAll('#nav a').forEach(function(a){
+    a.classList.toggle('active',a.getAttribute('data-page')===page); });
+  var item=MENU.filter(function(m){return m.id===page;})[0];
+  $('pageTitle').textContent=item?item.label:page;
+  $('content').innerHTML='<div class="empty">Memuat…</div>';
+  (PAGES[page]||PAGES.dashboard)();
+}
+
+//------------------------------------------------------------------
+// Boot
+//------------------------------------------------------------------
+function startApp(){
+  api('getBootstrap',App.token).then(function(boot){
+    App.boot=boot; App.user=boot.user;
+    $('login').classList.add('hidden'); $('app').classList.remove('hidden');
+    $('brandName').textContent=(boot.setting&&boot.setting.NamaPerusahaan)||'DCMS';
+    $('uName').textContent=App.user.nama; $('uRole').textContent=App.user.role;
+    buildNav();
+    go(App.user.role==='KONSUMEN'?'gallery':'dashboard');
+  }).catch(function(){
+    localStorage.removeItem('dcms_token'); $('app').classList.add('hidden'); $('login').classList.remove('hidden');
+  });
+}
+
+if(App.token){ startApp(); }
+
+<?!= include('Pages'); ?>
+</script>

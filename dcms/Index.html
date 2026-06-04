@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <?!= include('Styles'); ?>
+</head>
+<body>
+  <div id="spinner"></div>
+
+  <!-- LOGIN -->
+  <section id="login">
+    <form class="login-card" id="loginForm" onsubmit="return false;">
+      <h1>DCMS</h1>
+      <p>Developer Construction Monitoring System</p>
+      <label>Email</label>
+      <input type="email" id="loginEmail" autocomplete="username" placeholder="admin@dcms.local" required>
+      <label>Password</label>
+      <input type="password" id="loginPass" autocomplete="current-password" placeholder="••••••••" required>
+      <div style="margin-top:18px"><button class="btn" style="width:100%" id="loginBtn">Masuk</button></div>
+      <p class="muted" style="margin-top:16px;font-size:12px">Default: admin@dcms.local / admin123</p>
+    </form>
+  </section>
+
+  <!-- APP -->
+  <div id="app" class="hidden">
+    <aside id="sidebar">
+      <div class="brand" id="brandName">DCMS</div>
+      <nav id="nav"></nav>
+      <div class="uinfo">
+        <div id="uName" style="color:#fff;font-weight:600"></div>
+        <div id="uRole"></div>
+        <a href="#" id="logoutLink" style="color:#93c5fd;display:inline-block;margin-top:8px">Logout</a>
+      </div>
+    </aside>
+
+    <div id="main">
+      <header class="topbar">
+        <button id="menuBtn">&#9776;</button>
+        <h2 id="pageTitle">Dashboard</h2>
+      </header>
+      <main id="content"></main>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+  <div id="modalRoot"></div>
+
+  <?!= include('JavaScript'); ?>
+</body>
+</html>

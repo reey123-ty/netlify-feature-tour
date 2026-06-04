@@ -1,0 +1,448 @@
+<script>
+//==================================================================
+// Page renderers. Each fills #content.
+//==================================================================
+var PAGES = {};
+function content(html){ $('content').innerHTML=html; }
+function can(roles){ return roles.indexOf(App.user.role)>=0; }
+var WRITE_PROJECT=['OWNER','MANAGER'];
+var WRITE_UNIT=['OWNER','MANAGER','PENGAWAS'];
+var WRITE_QC=['OWNER','MANAGER','PENGAWAS'];
+var CS_ROLES=['OWNER','MANAGER','CS'];
+
+function projectOptions(projects,sel){
+  return projects.map(function(p){
+    return '<option value="'+esc(p.ProjectID)+'"'+(p.ProjectID===sel?' selected':'')+'>'+esc(p.NamaProyek)+'</option>';
+  }).join('');
+}
+
+//------------------------------------------------------------------ Dashboard
+PAGES.dashboard=function(){
+  api('getDashboard',App.token).then(function(d){
+    var w=d.widgets;
+    var cards=[
+      ['Total Proyek',w.totalProject],['Total Unit',w.totalUnit],
+      ['Dalam Pembangunan',w.unitDalamPembangunan],['Unit Selesai',w.unitSelesai],
+      ['Komplain Aktif',w.komplainAktif],['Progress Keseluruhan',w.progressKeseluruhan+'%'],
+      ['Target Mingguan',w.targetMingguan],['Unit Terlambat',w.unitTerlambat]
+    ].map(function(c){ return '<div class="card kpi"><div class="label">'+c[0]+'</div><div class="value">'+c[1]+'</div></div>'; }).join('');
+    content(
+      '<div class="cards">'+cards+'</div>'+
+      '<div class="row" style="margin-top:18px">'+
+        '<div class="panel"><h3>Progress Bulanan</h3>'+chart(d.charts.progressBulanan)+'</div>'+
+        '<div class="panel"><h3>Komplain Bulanan</h3>'+chart(d.charts.komplainBulanan)+'</div>'+
+      '</div>'+
+      '<div class="panel"><h3>Progress Per Proyek</h3>'+chart(d.charts.progressPerProject,'%')+'</div>'
+    );
+  });
+};
+function chart(series,suffix){
+  if(!series||!series.length) return '<div class="empty">Belum ada data</div>';
+  var max=Math.max.apply(null,series.map(function(s){return s.value;}))||1;
+  return '<div class="chart">'+series.map(function(s){
+    var h=Math.round(s.value/max*100);
+    return '<div class="col"><div class="v">'+s.value+(suffix||'')+'</div>'+
+      '<div class="b" style="height:'+h+'%"></div><div class="l">'+esc(s.label)+'</div></div>';
+  }).join('')+'</div>';
+}
+
+//------------------------------------------------------------------ Projects
+PAGES.projects=function(){
+  api('getProjects',App.token).then(function(list){
+    var rows=list.map(function(p){
+      return '<tr><td>'+esc(p.ProjectID)+'</td><td>'+esc(p.NamaProyek)+'</td><td>'+esc(p.Lokasi)+'</td>'+
+        '<td>'+esc(p.JumlahUnitAktual)+'</td><td style="min-width:120px">'+bar(p.ProgressKeseluruhan)+
+        '<small class="muted">'+p.ProgressKeseluruhan+'%</small></td>'+
+        '<td><span class="badge '+badgeFor(p.Status)+'">'+esc(p.Status)+'</span></td>'+
+        (can(WRITE_PROJECT)?'<td><button class="btn sm sec" onclick="editProject(\''+p.ProjectID+'\')">Edit</button> '+
+          (App.user.role==='OWNER'?'<button class="btn sm danger" onclick="delProject(\''+p.ProjectID+'\')">Hapus</button>':'')+'</td>':'')+
+        '</tr>';
+    }).join('');
+    content(
+      (can(WRITE_PROJECT)?'<div class="toolbar"><button class="btn" onclick="editProject()">+ Tambah Proyek</button></div>':'')+
+      '<div class="panel"><table><thead><tr><th>ID</th><th>Nama</th><th>Lokasi</th><th>Unit</th><th>Progress</th><th>Status</th>'+
+      (can(WRITE_PROJECT)?'<th>Aksi</th>':'')+'</tr></thead><tbody>'+
+      (rows||'<tr><td colspan="7" class="empty">Belum ada proyek</td></tr>')+'</tbody></table></div>'
+    );
+  });
+};
+window.editProject=function(id){
+  api('getProjects',App.token).then(function(list){
+    var p=list.filter(function(x){return x.ProjectID===id;})[0]||{};
+    var body=
+      '<label>Nama Proyek</label><input name="NamaProyek" value="'+esc(p.NamaProyek||'')+'">'+
+      '<label>Lokasi</label><input name="Lokasi" value="'+esc(p.Lokasi||'')+'">'+
+      '<div class="row"><div><label>Tanggal Mulai</label><input type="date" name="TanggalMulai" value="'+esc(p.TanggalMulai||'')+'"></div>'+
+      '<div><label>Target Selesai</label><input type="date" name="TargetSelesai" value="'+esc(p.TargetSelesai||'')+'"></div></div>'+
+      '<div class="row"><div><label>Jumlah Unit</label><input type="number" name="JumlahUnit" value="'+esc(p.JumlahUnit||'')+'"></div>'+
+      '<div><label>Status</label><input name="Status" value="'+esc(p.Status||'Aktif')+'"></div></div>';
+    modal(id?'Edit Proyek':'Tambah Proyek',body,function(m){
+      var payload={ProjectID:id,NamaProyek:val(m,'NamaProyek'),Lokasi:val(m,'Lokasi'),
+        TanggalMulai:val(m,'TanggalMulai'),TargetSelesai:val(m,'TargetSelesai'),
+        JumlahUnit:val(m,'JumlahUnit'),Status:val(m,'Status')};
+      api('saveProject',App.token,payload).then(function(){ m.remove(); toast('Proyek disimpan'); PAGES.projects(); });
+    });
+  });
+};
+window.delProject=function(id){
+  modal('Hapus Proyek','<p>Yakin menghapus proyek <b>'+esc(id)+'</b>?</p>',function(m){
+    api('deleteProject',App.token,id).then(function(){ m.remove(); toast('Proyek dihapus'); PAGES.projects(); });
+  },'Hapus');
+};
+
+//------------------------------------------------------------------ Units
+PAGES.units=function(){
+  Promise.all([api('getProjects',App.token),api('getUnits',App.token,{})]).then(function(r){
+    var projects=r[0], units=r[1];
+    var rows=units.map(unitRow).join('');
+    content(
+      '<div class="toolbar">'+
+        '<div><label>Cari</label><input id="uq" placeholder="Unit / konsumen…"></div>'+
+        '<div><label>Proyek</label><select id="uproj"><option value="">Semua</option>'+projectOptions(projects,'')+'</select></div>'+
+        '<div><label>Status</label><select id="ustat"><option value="">Semua</option>'+
+          ['Belum Mulai','Proses','Selesai','Diserahterimakan'].map(function(s){return '<option>'+s+'</option>';}).join('')+'</select></div>'+
+        '<div><label>&nbsp;</label><button class="btn" onclick="filterUnits()">Filter</button></div>'+
+        (can(WRITE_UNIT)?'<div><label>&nbsp;</label><button class="btn sec" onclick="editUnit()">+ Unit</button></div>':'')+
+      '</div>'+
+      '<div class="panel"><table><thead><tr><th>ID</th><th>Blok/No</th><th>Type</th><th>Konsumen</th>'+
+      '<th>Progress</th><th>Status</th><th>Aksi</th></tr></thead><tbody id="utbody">'+
+      (rows||'<tr><td colspan="7" class="empty">Belum ada unit</td></tr>')+'</tbody></table></div>'
+    );
+    window._units=units; window._projects=projects;
+  });
+};
+function unitRow(u){
+  return '<tr><td>'+esc(u.UnitID)+'</td><td>'+esc((u.Blok||'')+u.Nomor)+'</td><td>'+esc(u.Type)+'</td>'+
+    '<td>'+esc(u.NamaKonsumen)+'</td><td style="min-width:120px">'+bar(u.Progress)+'<small class="muted">'+u.Progress+'%</small></td>'+
+    '<td><span class="badge '+badgeFor(u.Status)+'">'+esc(u.Status)+'</span></td>'+
+    '<td><button class="btn sm sec" onclick="openUnit(\''+u.UnitID+'\')">Detail</button>'+
+    (can(WRITE_UNIT)?' <button class="btn sm ghost" onclick="editUnit(\''+u.UnitID+'\')">Edit</button>':'')+'</td></tr>';
+}
+window.filterUnits=function(){
+  var f={q:$('uq').value,projectId:$('uproj').value,status:$('ustat').value};
+  api('getUnits',App.token,f).then(function(units){
+    $('utbody').innerHTML=units.map(unitRow).join('')||'<tr><td colspan="7" class="empty">Tidak ada hasil</td></tr>';
+  });
+};
+window.editUnit=function(id){
+  api('getProjects',App.token).then(function(projects){
+    var u=(window._units||[]).filter(function(x){return x.UnitID===id;})[0]||{};
+    var body=
+      '<label>Proyek</label><select name="ProjectID">'+projectOptions(projects,u.ProjectID)+'</select>'+
+      '<div class="row"><div><label>Blok</label><input name="Blok" value="'+esc(u.Blok||'')+'"></div>'+
+      '<div><label>Nomor</label><input name="Nomor" value="'+esc(u.Nomor||'')+'"></div>'+
+      '<div><label>Type</label><input name="Type" value="'+esc(u.Type||'')+'"></div></div>'+
+      '<div class="row"><div><label>Luas Tanah</label><input type="number" name="LuasTanah" value="'+esc(u.LuasTanah||'')+'"></div>'+
+      '<div><label>Luas Bangunan</label><input type="number" name="LuasBangunan" value="'+esc(u.LuasBangunan||'')+'"></div></div>'+
+      '<div class="row"><div><label>Nama Konsumen</label><input name="NamaKonsumen" value="'+esc(u.NamaKonsumen||'')+'"></div>'+
+      '<div><label>No HP Konsumen</label><input name="NoHPKonsumen" value="'+esc(u.NoHPKonsumen||'')+'"></div></div>'+
+      '<div class="row"><div><label>Tanggal Booking</label><input type="date" name="TanggalBooking" value="'+esc(u.TanggalBooking||'')+'"></div>'+
+      '<div><label>Target Serah Terima</label><input type="date" name="TargetSerahTerima" value="'+esc(u.TargetSerahTerima||'')+'"></div></div>'+
+      '<label>Status</label><select name="Status">'+['Belum Mulai','Proses','Selesai','Diserahterimakan'].map(function(s){
+        return '<option'+(u.Status===s?' selected':'')+'>'+s+'</option>';}).join('')+'</select>';
+    modal(id?'Edit Unit':'Tambah Unit',body,function(m){
+      var p={UnitID:id};['ProjectID','Blok','Nomor','Type','LuasTanah','LuasBangunan',
+        'NamaKonsumen','NoHPKonsumen','TanggalBooking','TargetSerahTerima','Status'].forEach(function(k){p[k]=val(m,k);});
+      api('saveUnit',App.token,p).then(function(){ m.remove(); toast('Unit disimpan'); PAGES.units(); });
+    });
+  });
+};
+
+//------------------------------------------------------------------ Unit detail
+window.openUnit=function(id){
+  api('getUnitDetail',App.token,id).then(function(d){
+    var u=d.unit;
+    var info='<div class="row">'+
+      '<div class="panel"><h3>Data Unit</h3>'+
+        kv('Unit',(u.Blok||'')+u.Nomor+' ('+u.UnitID+')')+kv('Proyek',d.project?d.project.NamaProyek:'-')+
+        kv('Type',u.Type)+kv('Luas Tanah/Bangunan',u.LuasTanah+' / '+u.LuasBangunan)+
+        kv('Status','<span class="badge '+badgeFor(u.Status)+'">'+esc(u.Status)+'</span>')+
+        kv('Progress',bar(d.progress)+' '+d.progress+'%')+'</div>'+
+      '<div class="panel"><h3>Data Konsumen</h3>'+
+        kv('Nama',u.NamaKonsumen)+kv('No HP',u.NoHPKonsumen)+kv('Booking',u.TanggalBooking)+
+        kv('Target Serah Terima',u.TargetSerahTerima)+
+        (d.garansi?kv('Garansi',d.garansi.TanggalMulai+' s/d '+d.garansi.TanggalBerakhir+' ('+
+          (d.garansi.SisaHari>=0?'sisa '+d.garansi.SisaHari+' hari':'berakhir')+')'):'')+'</div>'+
+    '</div>';
+
+    var timeline=d.timeline.length?('<div class="timeline">'+d.timeline.map(function(t){
+      return '<div class="item"><b>'+esc(t.Tahap)+'</b> — '+t.ProgressPersen+'% '+
+        '<span class="muted">('+esc(t.Tanggal)+', '+esc(t.UserInput)+')</span>'+
+        (t.Keterangan?'<div class="muted">'+esc(t.Keterangan)+'</div>':'')+
+        (t.Foto.length?'<div class="gallery" style="margin-top:8px">'+t.Foto.map(photoCell).join('')+'</div>':'')+
+      '</div>';
+    }).join('')+'</div>'):'<div class="empty">Belum ada progress</div>';
+
+    var qc=d.qc.length?('<table><thead><tr><th>Item</th><th>Status</th><th>Catatan</th><th>Tanggal</th></tr></thead><tbody>'+
+      d.qc.map(function(q){return '<tr><td>'+esc(q.ItemQC)+'</td><td><span class="badge '+badgeFor(q.Status)+'">'+
+        esc(q.Status)+'</span></td><td>'+esc(q.Catatan)+'</td><td>'+esc(q.Tanggal)+'</td></tr>';}).join('')+
+      '</tbody></table>'):'<div class="empty">Belum ada QC</div>';
+
+    var komplain=d.komplain.length?('<table><thead><tr><th>Ticket</th><th>Kategori</th><th>Status</th><th>Tanggal</th></tr></thead><tbody>'+
+      d.komplain.map(function(k){return '<tr><td>'+esc(k.TicketID)+'</td><td>'+esc(k.Kategori)+'</td>'+
+        '<td><span class="badge '+badgeFor(k.Status)+'">'+esc(k.Status)+'</span></td><td>'+esc(k.Tanggal)+'</td></tr>';}).join('')+
+      '</tbody></table>'):'<div class="empty">Tidak ada komplain</div>';
+
+    var gallery=d.galeri.length?('<div class="gallery">'+d.galeri.map(photoCell).join('')+'</div>'):'<div class="empty">Belum ada foto</div>';
+
+    modal('Detail Unit '+ (u.Blok||'')+u.Nomor,
+      info+'<div class="panel"><h3>Timeline Pembangunan</h3>'+timeline+'</div>'+
+      '<div class="panel"><h3>Galeri Foto</h3>'+gallery+'</div>'+
+      '<div class="panel"><h3>Riwayat QC</h3>'+qc+'</div>'+
+      '<div class="panel"><h3>Riwayat Komplain</h3>'+komplain+'</div>', null);
+  });
+};
+function kv(k,v){ return '<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #f1f5f9">'+
+  '<span class="muted">'+esc(k)+'</span><span>'+(v==null?'-':v)+'</span></div>'; }
+function photoCell(f){
+  return '<div class="ph"><a href="'+esc(f.DriveURL)+'" target="_blank"><img src="'+esc(f.DriveURL)+'" loading="lazy"></a>'+
+    '<div class="cap">'+esc(f.Tanggal||'')+' '+esc(f.Jam||'')+(f.Latitude?'<br>📍'+esc(f.Latitude)+','+esc(f.Longitude):'')+'</div></div>';
+}
+
+//------------------------------------------------------------------ Input Progress
+PAGES.progress=function(){
+  Promise.all([api('getProjects',App.token),api('getMasterTahap',App.token)]).then(function(r){
+    var projects=r[0], tahap=r[1];
+    content('<div class="panel" style="max-width:640px"><h3>Form Input Progress</h3>'+
+      '<label>Tanggal</label><input type="date" id="pgTgl" value="'+new Date().toISOString().slice(0,10)+'">'+
+      '<label>Proyek</label><select id="pgProj"><option value="">Pilih…</option>'+projectOptions(projects,'')+'</select>'+
+      '<label>Unit</label><select id="pgUnit"><option value="">Pilih proyek dulu</option></select>'+
+      '<label>Tahap Pekerjaan</label><select id="pgTahap">'+tahap.map(function(t){
+        return '<option value="'+esc(t.TahapID)+'">'+esc(t.NamaTahap)+' (bobot '+t.Bobot+')</option>';}).join('')+'</select>'+
+      '<label>Persentase Tahap Ini (%)</label><input type="number" id="pgPct" min="0" max="100" value="100">'+
+      '<label>Keterangan</label><textarea id="pgKet" placeholder="Catatan progres…"></textarea>'+
+      '<label>Upload Foto (auto GPS + watermark)</label><input type="file" id="pgFoto" accept="image/*" capture="environment" multiple>'+
+      '<div style="margin-top:16px"><button class="btn" id="pgSave">Simpan Progress</button></div></div>');
+    $('pgProj').onchange=function(){
+      var pid=this.value; var sel=$('pgUnit');
+      if(!pid){ sel.innerHTML='<option value="">Pilih proyek dulu</option>'; return; }
+      api('getUnits',App.token,{projectId:pid}).then(function(units){
+        sel.innerHTML=units.map(function(u){return '<option value="'+esc(u.UnitID)+'">'+esc((u.Blok||'')+u.Nomor)+'</option>';}).join('')
+          ||'<option value="">Tidak ada unit</option>';
+      });
+    };
+    $('pgSave').onclick=function(){
+      var unit=$('pgUnit').value; if(!unit) return toast('Pilih unit',true);
+      $('pgSave').disabled=true;
+      readPhotos($('pgFoto')).then(function(photos){
+        return api('saveProgress',App.token,{Tanggal:$('pgTgl').value,ProjectID:$('pgProj').value,UnitID:unit,
+          TahapID:$('pgTahap').value,StagePercent:$('pgPct').value,Keterangan:$('pgKet').value,photos:photos});
+      }).then(function(res){ toast('Progress tersimpan. Unit '+res.UnitProgress+'%'); PAGES.progress(); })
+        .catch(function(){ $('pgSave').disabled=false; });
+    };
+  });
+};
+
+//------------------------------------------------------------------ Gallery
+PAGES.gallery=function(){
+  Promise.all([api('getProjects',App.token),api('getMasterTahap',App.token)]).then(function(r){
+    var projects=r[0],tahap=r[1];
+    content('<div class="toolbar">'+
+      '<div><label>Proyek</label><select id="gProj"><option value="">Semua</option>'+projectOptions(projects,'')+'</select></div>'+
+      '<div><label>Unit</label><select id="gUnit"><option value="">Semua</option></select></div>'+
+      '<div><label>Tahap</label><select id="gTahap"><option value="">Semua</option>'+tahap.map(function(t){
+        return '<option value="'+esc(t.TahapID)+'">'+esc(t.NamaTahap)+'</option>';}).join('')+'</select></div>'+
+      '<div><label>Tanggal</label><input type="date" id="gTgl"></div>'+
+      '<div><label>&nbsp;</label><button class="btn" onclick="loadGallery()">Tampilkan</button></div></div>'+
+      '<div id="galWrap"><div class="empty">Pilih filter lalu Tampilkan</div></div>');
+    $('gProj').onchange=function(){
+      var pid=this.value;
+      if(!pid){ $('gUnit').innerHTML='<option value="">Semua</option>'; return; }
+      api('getUnits',App.token,{projectId:pid}).then(function(units){
+        $('gUnit').innerHTML='<option value="">Semua</option>'+units.map(function(u){
+          return '<option value="'+esc(u.UnitID)+'">'+esc((u.Blok||'')+u.Nomor)+'</option>';}).join('');
+      });
+    };
+    loadGallery();
+  });
+};
+window.loadGallery=function(){
+  var f={projectId:($('gProj')||{}).value,unitId:($('gUnit')||{}).value,
+    tahapId:($('gTahap')||{}).value,tanggal:($('gTgl')||{}).value};
+  api('getProgress',App.token,f).then(function(list){
+    var photos=[]; list.forEach(function(p){ (p.Foto||[]).forEach(function(f){
+      f._tahap=p.NamaTahap; f._unit=p.UnitID; photos.push(f); }); });
+    $('galWrap').innerHTML=photos.length?
+      '<div class="gallery">'+photos.map(function(f){
+        return '<div class="ph"><a href="'+esc(f.DriveURL)+'" target="_blank"><img src="'+esc(f.DriveURL)+'" loading="lazy"></a>'+
+          '<div class="cap">'+esc(f._unit)+' · '+esc(f._tahap)+'<br>'+esc(f.Tanggal||'')+'</div></div>';
+      }).join('')+'</div>'
+      :'<div class="empty">Tidak ada foto</div>';
+  });
+};
+
+//------------------------------------------------------------------ Site plan
+PAGES.siteplan=function(){
+  api('getProjects',App.token).then(function(projects){
+    content('<div class="toolbar"><div><label>Proyek</label><select id="spProj" onchange="loadSitePlan()">'+
+      '<option value="">Semua</option>'+projectOptions(projects,'')+'</select></div></div>'+
+      '<div class="legend"><span><i class="dot" style="background:#16a34a"></i>Selesai</span>'+
+      '<span><i class="dot" style="background:#f59e0b"></i>Progress</span>'+
+      '<span><i class="dot" style="background:#dc2626"></i>Terlambat</span></div>'+
+      '<div class="panel" id="spWrap"></div>');
+    loadSitePlan();
+  });
+};
+window.loadSitePlan=function(){
+  var pid=($('spProj')||{}).value||'';
+  api('getSitePlan',App.token,pid).then(function(units){
+    $('spWrap').innerHTML=units.length?
+      '<div class="siteplan">'+units.map(function(u){
+        return '<div class="lot '+u.color+'" onclick="openUnit(\''+u.UnitID+'\')" title="'+esc(u.Status)+'">'+
+          esc((u.Blok||'')+u.Nomor)+'<small>'+u.Progress+'%</small></div>';
+      }).join('')+'</div>'
+      :'<div class="empty">Belum ada unit</div>';
+  });
+};
+
+//------------------------------------------------------------------ QC
+PAGES.qc=function(){
+  api('getProjects',App.token).then(function(projects){
+    content('<div class="toolbar"><div><label>Proyek</label><select id="qcProj" onchange="qcLoadUnits()">'+
+      '<option value="">Pilih…</option>'+projectOptions(projects,'')+'</select></div>'+
+      '<div><label>Unit</label><select id="qcUnit" onchange="qcLoad()"><option value="">Pilih proyek</option></select></div></div>'+
+      '<div class="panel" id="qcWrap"><div class="empty">Pilih unit</div></div>');
+  });
+};
+window.qcLoadUnits=function(){
+  var pid=$('qcProj').value;
+  if(!pid){ $('qcUnit').innerHTML='<option value="">Pilih proyek</option>'; return; }
+  api('getUnits',App.token,{projectId:pid}).then(function(units){
+    $('qcUnit').innerHTML='<option value="">Pilih…</option>'+units.map(function(u){
+      return '<option value="'+esc(u.UnitID)+'">'+esc((u.Blok||'')+u.Nomor)+'</option>';}).join('');
+  });
+};
+window.qcLoad=function(){
+  var unit=$('qcUnit').value; if(!unit){ $('qcWrap').innerHTML='<div class="empty">Pilih unit</div>'; return; }
+  api('getQC',App.token,unit).then(function(d){
+    var byItem={}; d.records.forEach(function(r){ byItem[r.ItemQC]=r; });
+    var rows=d.items.map(function(item){
+      var r=byItem[item]||{};
+      return '<tr><td>'+esc(item)+'</td>'+
+        '<td>'+(r.Status?'<span class="badge '+badgeFor(r.Status)+'">'+esc(r.Status)+'</span>':'<span class="muted">-</span>')+'</td>'+
+        '<td>'+esc(r.Catatan||'')+'</td>'+
+        (can(WRITE_QC)?'<td><button class="btn sm sec" onclick="qcEdit(\''+unit+'\',\''+esc(item)+'\',\''+(r.QCID||'')+'\')">Set</button></td>':'')+
+        '</tr>';
+    }).join('');
+    $('qcWrap').innerHTML='<table><thead><tr><th>Item QC</th><th>Status</th><th>Catatan</th>'+
+      (can(WRITE_QC)?'<th>Aksi</th>':'')+'</tr></thead><tbody>'+rows+'</tbody></table>';
+  });
+};
+window.qcEdit=function(unit,item,qcid){
+  var body='<p><b>'+esc(item)+'</b></p>'+
+    '<label>Status</label><select name="Status"><option>LULUS</option><option>REVISI</option></select>'+
+    '<label>Catatan</label><textarea name="Catatan"></textarea>';
+  modal('QC: '+item,body,function(m){
+    api('saveQC',App.token,{QCID:qcid||'',UnitID:unit,ItemQC:item,Status:val(m,'Status'),Catatan:val(m,'Catatan')})
+      .then(function(){ m.remove(); toast('QC disimpan'); qcLoad(); });
+  });
+};
+
+//------------------------------------------------------------------ Complaint
+PAGES.complaint=function(){
+  Promise.all([api('getUnits',App.token,{}),api('getComplaint',App.token,{})]).then(function(r){
+    var units=r[0], list=r[1];
+    var rows=list.map(function(k){
+      return '<tr><td>'+esc(k.TicketID)+'</td><td>'+esc(k.UnitID)+'</td><td>'+esc(k.Kategori)+'</td>'+
+        '<td>'+esc(k.NamaKonsumen)+'</td><td><span class="badge '+badgeFor(k.Status)+'">'+esc(k.Status)+'</span></td>'+
+        '<td>'+esc(k.Tanggal)+'</td><td><button class="btn sm sec" onclick="openTicket(\''+k.TicketID+'\')">Buka</button></td></tr>';
+    }).join('');
+    content(
+      '<div class="toolbar"><button class="btn" onclick="newComplaint()">+ Komplain Baru</button></div>'+
+      '<div class="panel"><table><thead><tr><th>Ticket</th><th>Unit</th><th>Kategori</th><th>Konsumen</th>'+
+      '<th>Status</th><th>Tanggal</th><th>Aksi</th></tr></thead><tbody>'+
+      (rows||'<tr><td colspan="7" class="empty">Belum ada komplain</td></tr>')+'</tbody></table></div>');
+    window._units=units;
+  });
+};
+window.newComplaint=function(){
+  api('getUnits',App.token,{}).then(function(units){
+    var body='<label>Unit</label><select name="UnitID">'+units.map(function(u){
+      return '<option value="'+esc(u.UnitID)+'">'+esc((u.Blok||'')+u.Nomor)+' - '+esc(u.NamaKonsumen)+'</option>';}).join('')+'</select>'+
+      '<label>Nama Konsumen</label><input name="NamaKonsumen" value="'+esc(App.user.nama)+'">'+
+      '<label>Kategori</label><select name="Kategori"><option>Struktur</option><option>Atap/Bocor</option>'+
+        '<option>Listrik</option><option>Air/Plumbing</option><option>Finishing</option><option>Umum</option></select>'+
+      '<label>Deskripsi</label><textarea name="Deskripsi"></textarea>'+
+      '<label>Upload Foto</label><input type="file" name="foto" accept="image/*" multiple>';
+    modal('Komplain Baru',body,function(m){
+      readPhotos(m.querySelector('[name="foto"]')).then(function(photos){
+        return api('saveComplaint',App.token,{UnitID:val(m,'UnitID'),NamaKonsumen:val(m,'NamaKonsumen'),
+          Kategori:val(m,'Kategori'),Deskripsi:val(m,'Deskripsi'),photos:photos});
+      }).then(function(){ m.remove(); toast('Komplain terkirim'); PAGES.complaint(); });
+    },'Kirim');
+  });
+};
+window.openTicket=function(id){
+  api('getComplaint',App.token,{}).then(function(list){
+    var k=list.filter(function(x){return x.TicketID===id;})[0]; if(!k) return;
+    var before=k.Foto.filter(function(f){return f.Jenis==='BEFORE';});
+    var after=k.Foto.filter(function(f){return f.Jenis==='AFTER';});
+    var resp=k.Respon.map(function(r){return '<div class="item"><b>'+esc(r.Petugas)+'</b> <span class="muted">'+esc(r.Tanggal)+'</span>'+
+      '<div>'+esc(r.Respon)+'</div></div>';}).join('')||'<div class="muted">Belum ada respon</div>';
+    var photos=function(arr){return arr.length?'<div class="gallery">'+arr.map(function(f){
+      return '<div class="ph"><a href="'+esc(f.DriveURL)+'" target="_blank"><img src="'+esc(f.DriveURL)+'"></a></div>';}).join('')+'</div>':'<span class="muted">-</span>';};
+    var manage=can(CS_ROLES);
+    var body=
+      kv('Ticket',k.TicketID)+kv('Unit',k.UnitID)+kv('Kategori',k.Kategori)+
+      kv('Status','<span class="badge '+badgeFor(k.Status)+'">'+esc(k.Status)+'</span>')+
+      '<div class="panel"><h3>Deskripsi</h3><p>'+esc(k.Deskripsi)+'</p>'+
+        '<b>Foto Before</b>'+photos(before)+'<b>Foto After</b>'+photos(after)+'</div>'+
+      '<div class="panel"><h3>Riwayat Respon</h3><div class="timeline">'+resp+'</div></div>'+
+      (manage?'<div class="panel"><h3>Tanggapi</h3>'+
+        '<label>Status</label><select name="Status">'+['OPEN','IN PROGRESS','PENDING','DONE','CLOSED'].map(function(s){
+          return '<option'+(s===k.Status?' selected':'')+'>'+s+'</option>';}).join('')+'</select>'+
+        '<label>Respon</label><textarea name="Respon"></textarea>'+
+        '<label>Foto After</label><input type="file" name="afterFoto" accept="image/*" multiple></div>':'');
+    var m=modal('Komplain '+k.TicketID,body,manage?function(mm){
+      readPhotos(mm.querySelector('[name="afterFoto"]')).then(function(photos){
+        return api('replyComplaint',App.token,{TicketID:id,Respon:val(mm,'Respon'),Status:val(mm,'Status'),afterPhotos:photos});
+      }).then(function(){ mm.remove(); toast('Respon terkirim'); PAGES.complaint(); });
+    }:null,'Kirim Respon');
+    if(manage){
+      var act=m.querySelector('.actions');
+      var c=el('<button class="btn ghost">Tutup Tiket</button>');
+      c.onclick=function(){ api('closeComplaint',App.token,id).then(function(res){ m.remove(); toast('Status: '+res.Status); PAGES.complaint(); }); };
+      act.insertBefore(c,act.firstChild);
+    }
+  });
+};
+
+//------------------------------------------------------------------ Report
+PAGES.report=function(){
+  api('getProjects',App.token).then(function(projects){
+    content('<div class="panel" style="max-width:560px"><h3>Generate Laporan</h3>'+
+      '<label>Jenis</label><select id="rJenis"><option value="mingguan">Mingguan</option>'+
+        '<option value="bulanan">Bulanan</option><option value="tahunan">Tahunan</option></select>'+
+      '<label>Proyek</label><select id="rProj"><option value="">Semua</option>'+projectOptions(projects,'')+'</select>'+
+      '<label>Periode (tanggal acuan)</label><input type="date" id="rPeriode" value="'+new Date().toISOString().slice(0,10)+'">'+
+      '<div style="margin-top:16px"><button class="btn" id="rGen">Generate PDF</button></div>'+
+      '<div id="rResult" style="margin-top:16px"></div></div>');
+    $('rGen').onclick=function(){
+      api('generateReport',App.token,{jenis:$('rJenis').value,projectId:$('rProj').value,periode:$('rPeriode').value})
+        .then(function(d){
+          $('rResult').innerHTML='<p>✅ Laporan dibuat. <a href="'+esc(d.url)+'" target="_blank">Unduh PDF</a></p>'+
+            '<div class="panel" style="max-height:400px;overflow:auto">'+d.html+'</div>';
+        });
+    };
+  });
+};
+
+//------------------------------------------------------------------ Setting
+PAGES.setting=function(){
+  api('getSetting',App.token).then(function(s){
+    s=s||{};
+    content('<div class="panel" style="max-width:560px"><h3>Profil Perusahaan</h3>'+
+      '<label>Nama Perusahaan</label><input id="stNama" value="'+esc(s.NamaPerusahaan||'')+'">'+
+      '<label>Alamat</label><input id="stAlamat" value="'+esc(s.Alamat||'')+'">'+
+      '<label>Logo (URL)</label><input id="stLogo" value="'+esc(s.Logo||'')+'">'+
+      '<label>No WA</label><input id="stWA" value="'+esc(s.NoWA||'')+'">'+
+      '<label>Email</label><input id="stEmail" value="'+esc(s.Email||'')+'">'+
+      '<div style="margin-top:16px"><button class="btn" id="stSave">Simpan</button></div></div>');
+    $('stSave').onclick=function(){
+      api('saveSetting',App.token,{NamaPerusahaan:$('stNama').value,Alamat:$('stAlamat').value,
+        Logo:$('stLogo').value,NoWA:$('stWA').value,Email:$('stEmail').value})
+        .then(function(){ toast('Setting disimpan'); $('brandName').textContent=$('stNama').value; });
+    };
+  });
+};
+</script>
